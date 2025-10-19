@@ -1,0 +1,213 @@
+#include <Arduino.h>
+#include <BLEDevice.h>
+#include <BLEUtils.h>
+#include <BLEServer.h>
+#include <BLE2902.h>
+
+// BLE сервисы и характеристики
+BLEServer* pServer = nullptr;
+BLECharacteristic* mediaControl = nullptr;
+BLECharacteristic* batteryLevel = nullptr;
+
+bool deviceConnected = false;
+bool oldDeviceConnected = false;
+
+// Пины кнопок
+const int buttonPins[] = {4, 5, 6, 7, 15, 16};
+const int numButtons = 6;
+bool lastButtonStates[numButtons] = {false};
+
+// UUID для HID сервисов
+#define SERVICE_UUID        "1812"  // HID Service
+#define CONTROL_UUID        "2A4D"  // Media Control
+#define BATTERY_UUID        "2A19"  // Battery Level
+#define HID_INFO_UUID       "2A4A"  // HID Information
+#define REPORT_MAP_UUID     "2A4B"  // Report Map
+#define HID_REPORT_UUID     "2A4D"  // HID Report
+#define PROTOCOL_MODE_UUID  "2A4E"  // Protocol Mode
+
+// HID Report Map для медиа-контроля
+static const uint8_t reportMap[] = {
+    0x05, 0x0C,        // Usage Page (Consumer Devices)
+    0x09, 0x01,        // Usage (Consumer Control)
+    0xA1, 0x01,        // Collection (Application)
+    0x85, 0x01,        //   Report ID (1)
+    0x09, 0xCD,        //   Usage (Play/Pause)
+    0x09, 0xE9,        //   Usage (Volume Increment)
+    0x09, 0xEA,        //   Usage (Volume Decrement)
+    0x09, 0xB5,        //   Usage (Scan Next Track)
+    0x09, 0xB6,        //   Usage (Scan Previous Track)
+    0x09, 0xE2,        //   Usage (Mute)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x01,        //   Logical Maximum (1)
+    0x75, 0x01,        //   Report Size (1)
+    0x95, 0x06,        //   Report Count (6)
+    0x81, 0x02,        //   Input (Data,Var,Abs,No Wrap,Linear,Preferred State,No Null Position)
+    0xC0,              // End Collection
+};
+
+class ServerCallbacks: public BLEServerCallbacks {
+    void onConnect(BLEServer* pServer) {
+        deviceConnected = true;
+        Serial.println("✅ Устройство подключено!");
+    }
+
+    void onDisconnect(BLEServer* pServer) {
+        deviceConnected = false;
+        Serial.println("❌ Устройство отключено");
+        // Перезапускаем рекламу для возможности переподключения
+        BLEDevice::startAdvertising();
+        Serial.println("🔄 Ожидание подключения...");
+    }
+};
+
+void setupHIDService(BLEService* hidService) {
+    // HID Information Characteristic
+    BLECharacteristic* hidInfo = hidService->createCharacteristic(
+        HID_INFO_UUID,
+        BLECharacteristic::PROPERTY_READ
+    );
+    uint8_t hidInfoValue[] = {0x01, 0x01, 0x00, 0x02}; // ver, code, flags, country
+    hidInfo->setValue(hidInfoValue, sizeof(hidInfoValue));
+
+    // Report Map Characteristic
+    BLECharacteristic* reportMapChar = hidService->createCharacteristic(
+        REPORT_MAP_UUID,
+        BLECharacteristic::PROPERTY_READ
+    );
+    reportMapChar->setValue((uint8_t*)reportMap, sizeof(reportMap));
+
+    // HID Report Characteristic (для медиа-контроля)
+    mediaControl = hidService->createCharacteristic(
+        HID_REPORT_UUID,
+        BLECharacteristic::PROPERTY_READ | 
+        BLECharacteristic::PROPERTY_NOTIFY
+    );
+    mediaControl->addDescriptor(new BLE2902());
+
+    // Protocol Mode Characteristic
+    BLECharacteristic* protocolMode = hidService->createCharacteristic(
+        PROTOCOL_MODE_UUID,
+        BLECharacteristic::PROPERTY_READ | 
+        BLECharacteristic::PROPERTY_WRITE
+    );
+    uint8_t protocolModeValue[] = {0x01}; // Report mode
+    protocolMode->setValue(protocolModeValue, sizeof(protocolModeValue));
+}
+
+void setup() {
+    Serial.begin(115200);
+    
+    // Инициализация пинов кнопок
+    for (int i = 0; i < numButtons; i++) {
+        pinMode(buttonPins[i], INPUT_PULLUP);
+    }
+
+    // Инициализация BLE
+    BLEDevice::init("ESP32 Media Remote");
+    pServer = BLEDevice::createServer();
+    pServer->setCallbacks(new ServerCallbacks());
+
+    // Создаем HID сервис
+    BLEService* hidService = pServer->createService(SERVICE_UUID);
+    setupHIDService(hidService);
+    
+    // Создаем Battery сервис (опционально, но многие устройства ожидают его)
+    BLEService* batteryService = pServer->createService("180F");
+    batteryLevel = batteryService->createCharacteristic(
+        BATTERY_UUID,
+        BLECharacteristic::PROPERTY_READ | 
+        BLECharacteristic::PROPERTY_NOTIFY
+    );
+    batteryLevel->addDescriptor(new BLE2902());
+    uint8_t batteryValue[] = {100}; // 100% заряд
+    batteryLevel->setValue(batteryValue, sizeof(batteryValue));
+
+    // Запускаем сервисы
+    hidService->start();
+    batteryService->start();
+
+    // Настраиваем BLE advertising
+    BLEAdvertising* pAdvertising = BLEDevice::getAdvertising();
+    pAdvertising->addServiceUUID(SERVICE_UUID);
+    pAdvertising->addServiceUUID("180F"); // Battery service
+    pAdvertising->setAppearance(0x03C0); // HID Generic
+    pAdvertising->setScanResponse(true);
+    
+    // Устанавливаем параметры рекламы
+    pAdvertising->setMinPreferred(0x06);
+    pAdvertising->setMaxPreferred(0x12);
+    
+    BLEDevice::startAdvertising();
+    
+    Serial.println("🎵 BLE HID Media Controller Ready!");
+    Serial.println("📱 Подключитесь к 'ESP32 Media Remote'");
+    Serial.println("🎮 Кнопки:");
+    Serial.println("  GPIO 4 → ⏯️ Play/Pause");
+    Serial.println("  GPIO 5 → 🔊 Volume Up");
+    Serial.println("  GPIO 6 → 🔉 Volume Down");
+    Serial.println("  GPIO 7 → ⏭️ Next Track");
+    Serial.println("  GPIO 15 → ⏮️ Previous Track");
+    Serial.println("  GPIO 16 → 🔇 Mute");
+}
+
+void sendMediaCommand(uint8_t command) {
+    if (!deviceConnected) {
+        Serial.println("❌ Устройство не подключено");
+        return;
+    }
+    
+    uint8_t report[] = {0x01, 0x00, 0x00}; // Report ID + данные
+    
+    // Устанавливаем биты в зависимости от команды
+    switch(command) {
+        case 0: report[1] = 0x01; break; // Play/Pause
+        case 1: report[1] = 0x02; break; // Volume Up
+        case 2: report[1] = 0x04; break; // Volume Down
+        case 3: report[1] = 0x08; break; // Next Track
+        case 4: report[1] = 0x10; break; // Previous Track
+        case 5: report[1] = 0x20; break; // Mute
+    }
+    
+    mediaControl->setValue(report, sizeof(report));
+    mediaControl->notify();
+    
+    Serial.print("📤 Отправлена команда: ");
+    const char* commands[] = {"⏯️ Play/Pause", "🔊 Volume Up", "🔉 Volume Down", 
+                            "⏭️ Next Track", "⏮️ Previous Track", "🔇 Mute"};
+    Serial.println(commands[command]);
+    
+    // Задержка и сброс
+    delay(100);
+    report[1] = 0x00; // Сбрасываем команду
+    mediaControl->setValue(report, sizeof(report));
+    mediaControl->notify();
+}
+
+void loop() {
+    // Обработка подключения/отключения
+    if (!deviceConnected && oldDeviceConnected) {
+        delay(500);
+        pServer->startAdvertising();
+        Serial.println("🔄 Реклама перезапущена");
+        oldDeviceConnected = deviceConnected;
+    }
+    if (deviceConnected && !oldDeviceConnected) {
+        oldDeviceConnected = deviceConnected;
+    }
+    
+    // Обработка кнопок
+    for (int i = 0; i < numButtons; i++) {
+        bool pressed = digitalRead(buttonPins[i]) == LOW;
+        
+        if (pressed && !lastButtonStates[i]) {
+            delay(20); // Антидребезг
+            if (digitalRead(buttonPins[i]) == LOW) {
+                sendMediaCommand(i);
+            }
+        }
+        lastButtonStates[i] = pressed;
+    }
+    
+    delay(50);
+}

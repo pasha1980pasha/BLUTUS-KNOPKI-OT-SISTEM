@@ -1,0 +1,14 @@
+# Перейди в папку с файлами
+Set-Location "C:\WORKIRILISA"
+
+# Стереть всю флеш (обязательно перед новой прошивкой)
+esptool --chip esp32s3 --port COM5 erase_flash
+
+# Записать bootloader (по адресу 0x0)
+esptool --chip esp32s3 --port COM5 --baud 921600 write_flash 0x0 bootloader.bin
+
+# Записать таблицу разделов для 4 МБ (по адресу 0x8000)
+esptool --chip esp32s3 --port COM5 --baud 921600 write_flash 0x8000 partitions_4mb.bin
+
+# Записать ядро nanoCLR (по адресу 0x10000)
+esptool --chip esp32s3 --port COM5 --baud 921600 write_flash 0x10000 nanoCLR.bin
